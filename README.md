@@ -13,6 +13,10 @@ An AI-powered traffic monitoring system that detects vehicles, monitors traffic 
 - Real-time webcam monitoring
 - Adaptive traffic signal recommendations
 
+##streamlit deployment link
+  https://ai-traffic-intelligence-3sb5jpttvdceuwhheq2yrf.streamlit.app/
+
+
 ## Technologies Used
 
 - Python
