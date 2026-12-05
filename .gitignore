@@ -1,0 +1,23 @@
+# Virtual environments
+venv/
+.venv/
+
+# YOLO model weights
+*.pt
+
+# Input videos
+datasets/videos/*.mp4
+datasets/videos/*.avi
+datasets/videos/*.mov
+
+# Generated output videos
+outputs/*.mp4
+outputs/*.avi
+outputs/*.mov
+
+# Generated analytics
+outputs/*.csv
+
+# Python cache
+__pycache__/
+*.pyc
