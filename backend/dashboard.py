@@ -224,11 +224,7 @@ st.markdown("""
     </p>
 </div>
 """, unsafe_allow_html=True)
-st.page_link(
-    "pages/2_Real_Time_Camera.py",
-    label="📹 Open Real-Time Camera Monitoring",
-    icon="📹"
-)
+
 
 
 # =====================================================
