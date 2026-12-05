@@ -16,7 +16,7 @@ st.set_page_config(
     page_title="AI Traffic Intelligence",
     page_icon="🚦",
     layout="wide",
-    initial_sidebar_state="collapsed"
+    initial_sidebar_state="expanded"
 )
 
 ROOT = Path(__file__).resolve().parent.parent
