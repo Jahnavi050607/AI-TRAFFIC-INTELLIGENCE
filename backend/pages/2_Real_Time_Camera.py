@@ -1,26 +1,51 @@
 
-import cv2
-import av
-import streamlit as st
 import threading
 import time
 
+import av
+import cv2
+import streamlit as st
 from ultralytics import YOLO
 from streamlit_webrtc import webrtc_streamer, WebRtcMode
 
 
 # =====================================================
-# PAGE CONFIGURATION
+# VEHICLE CONFIGURATION
 # =====================================================
 
-st.set_page_config(
-    page_title="Real-Time Traffic Detection",
-    page_icon="🚦",
-    layout="wide"
-)
+VEHICLE_CLASSES = {
+    1: "Bicycle",
+    2: "Car",
+    3: "Motorcycle",
+    5: "Bus",
+    6: "Train",
+    7: "Truck",
+}
 
-st.title("🚦 Real-Time AI Traffic Intelligence")
-st.caption("Live vehicle detection and traffic monitoring")
+VEHICLE_CLASS_IDS = list(VEHICLE_CLASSES.keys())
+
+
+# =====================================================
+# SHARED LIVE STATISTICS
+# =====================================================
+
+stats_lock = threading.Lock()
+
+live_stats = {
+    "Bicycle": 0,
+    "Car": 0,
+    "Motorcycle": 0,
+    "Bus": 0,
+    "Train": 0,
+    "Truck": 0,
+    "Total": 0,
+    "Unique": 0,
+    "Traffic": "Waiting",
+    "Green": 10,
+    "Last_update": 0,
+}
+
+tracked_ids = set()
 
 
 # =====================================================
@@ -29,233 +54,121 @@ st.caption("Live vehicle detection and traffic monitoring")
 
 @st.cache_resource
 def load_model():
-    return YOLO("yolo11s.pt")
+    model = YOLO("yolo11s.pt")
+    return model
 
 
-with st.spinner("Loading AI detection model..."):
+st.title("📹 Real-Time Traffic Monitoring")
+
+st.write(
+    "Monitor road traffic through your webcam using "
+    "AI-powered vehicle detection."
+)
+
+try:
     model = load_model()
-
-st.success("AI model loaded successfully!")
-
-
-# =====================================================
-# VEHICLE CLASSES
-# =====================================================
-
-vehicle_classes = [1, 2, 3, 5, 6, 7]
-
-vehicle_names = {
-    1: "Bicycle",
-    2: "Car",
-    3: "Motorcycle",
-    5: "Bus",
-    6: "Train",
-    7: "Truck"
-}
-
-category_names = [
-    "Bicycle",
-    "Car",
-    "Motorcycle",
-    "Bus",
-    "Train",
-    "Truck"
-]
+    st.success("YOLO11 Small model loaded successfully.")
+except Exception as e:
+    st.error(f"Could not load the YOLO model: {e}")
+    st.stop()
 
 
 # =====================================================
-# SHARED VARIABLES
+# TRAFFIC ANALYSIS
 # =====================================================
 
-stats_lock = threading.Lock()
-model_lock = threading.Lock()
+def calculate_traffic_level(total):
+    if total >= 20:
+        return "HIGH"
+    elif total >= 10:
+        return "MEDIUM"
+    return "LOW"
 
-stats = {
-    "counts": {name: 0 for name in category_names},
-    "total": 0,
-    "unique": 0,
-    "traffic": "WAITING",
-    "frames": 0,
-    "error": ""
-}
 
-unique_objects = set()
-
-frame_counter = 0
-last_annotated = None
+def calculate_green_time(total):
+    if total >= 20:
+        return 45
+    elif total >= 10:
+        return 30
+    return 15
 
 
 # =====================================================
-# LIVE VIDEO CALLBACK
+# VIDEO FRAME CALLBACK
 # =====================================================
 
 def video_frame_callback(frame):
 
-    global frame_counter, last_annotated
+    global tracked_ids
 
     image = frame.to_ndarray(format="bgr24")
 
-    # Reduce camera resolution for faster processing
-    image = cv2.resize(
-        image,
-        (480, 360),
-        interpolation=cv2.INTER_LINEAR
-    )
-
-    frame_counter += 1
-
-    # Run detection on every third frame
-    # Return the previous annotated frame between detections
-    if frame_counter % 3 != 0 and last_annotated is not None:
-
-        return av.VideoFrame.from_ndarray(
-            last_annotated.copy(),
-            format="bgr24"
-        )
-
     try:
-
-        # ---------------------------------------------
-        # YOLO TRACKING
-        # ---------------------------------------------
-
-        with model_lock:
-
-            results = model.track(
-                image,
-                persist=True,
-                tracker="bytetrack.yaml",
-                classes=vehicle_classes,
-                conf=0.35,
-                imgsz=416,
-                max_det=50,
-                verbose=False
-            )
+        results = model.track(
+            image,
+            persist=True,
+            classes=VEHICLE_CLASS_IDS,
+            conf=0.35,
+            tracker="bytetrack.yaml",
+            verbose=False
+        )
 
         result = results[0]
 
         counts = {
-            name: 0 for name in category_names
+            "Bicycle": 0,
+            "Car": 0,
+            "Motorcycle": 0,
+            "Bus": 0,
+            "Train": 0,
+            "Truck": 0,
         }
 
         current_ids = set()
 
-        # ---------------------------------------------
-        # COUNT VEHICLES
-        # ---------------------------------------------
-
         if result.boxes is not None:
 
-            for i, box in enumerate(result.boxes):
+            for box in result.boxes:
 
                 class_id = int(box.cls[0])
 
-                if class_id not in vehicle_names:
-                    continue
+                if class_id in VEHICLE_CLASSES:
 
-                name = vehicle_names[class_id]
-                counts[name] += 1
+                    vehicle_name = VEHICLE_CLASSES[class_id]
+                    counts[vehicle_name] += 1
 
-                if result.boxes.id is not None:
-
-                    track_id = int(result.boxes.id[i])
-
-                    current_ids.add(
-                        (track_id, class_id)
-                    )
+                    if box.id is not None:
+                        track_id = int(box.id[0])
+                        current_ids.add(track_id)
 
         total = sum(counts.values())
 
-        # ---------------------------------------------
-        # TRAFFIC CONDITION
-        # ---------------------------------------------
-
-        if total <= 5:
-            traffic = "LOW"
-            color = (0, 220, 0)
-
-        elif total <= 12:
-            traffic = "MEDIUM"
-            color = (0, 220, 255)
-
-        else:
-            traffic = "HIGH"
-            color = (0, 0, 255)
-
-        # ---------------------------------------------
-        # UPDATE STATISTICS
-        # ---------------------------------------------
+        traffic_level = calculate_traffic_level(total)
+        green_time = calculate_green_time(total)
 
         with stats_lock:
 
-            stats["counts"] = counts.copy()
-            stats["total"] = total
-            stats["traffic"] = traffic
-            stats["frames"] += 1
-            stats["error"] = ""
+            tracked_ids.update(current_ids)
 
-            unique_objects.update(current_ids)
+            live_stats.update(counts)
 
-            stats["unique"] = len(unique_objects)
+            live_stats["Total"] = total
+            live_stats["Unique"] = len(tracked_ids)
+            live_stats["Traffic"] = traffic_level
+            live_stats["Green"] = green_time
+            live_stats["Last_update"] = time.time()
 
-        # ---------------------------------------------
-        # DRAW DETECTION BOXES
-        # ---------------------------------------------
-
-        annotated = result.plot(
-            line_width=2,
-            font_size=10
-        )
-
-        # Information panel
-        cv2.rectangle(
-            annotated,
-            (5, 5),
-            (290, 235),
-            (0, 0, 0),
-            -1
-        )
-
-        information = [
-            (f"Traffic: {traffic}", color),
-            (f"Total Vehicles: {total}", (255, 255, 255)),
-            (f"Bicycles: {counts['Bicycle']}", (255, 255, 255)),
-            (f"Cars: {counts['Car']}", (255, 255, 255)),
-            (f"Motorcycles: {counts['Motorcycle']}", (255, 255, 255)),
-            (f"Buses: {counts['Bus']}", (255, 255, 255)),
-            (f"Trains: {counts['Train']}", (255, 255, 255)),
-            (f"Trucks: {counts['Truck']}", (255, 255, 255))
-        ]
-
-        y = 28
-
-        for text, text_color in information:
-
-            cv2.putText(
-                annotated,
-                text,
-                (13, y),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.45,
-                text_color,
-                1
-            )
-
-            y += 28
-
-        last_annotated = annotated.copy()
+        annotated_frame = result.plot()
 
         return av.VideoFrame.from_ndarray(
-            annotated,
+            annotated_frame,
             format="bgr24"
         )
 
-    except Exception as error:
+    except Exception as e:
 
-        with stats_lock:
-            stats["error"] = str(error)
+        print("Detection error:", e)
 
-        # Keep returning the camera frame if detection fails
         return av.VideoFrame.from_ndarray(
             image,
             format="bgr24"
@@ -266,24 +179,27 @@ def video_frame_callback(frame):
 # LIVE CAMERA
 # =====================================================
 
-st.subheader("📹 Live Camera Feed")
+st.subheader("📷 Live Camera Feed")
 
-st.write(
-    "Click START and allow webcam access. "
-    "Keep the camera pointed towards a road or moving vehicles."
+st.info(
+    "Click START and allow your browser to access the webcam. "
+    "Point the camera towards a road or moving vehicles."
 )
 
 ctx = webrtc_streamer(
     key="traffic-live-camera",
-
     mode=WebRtcMode.SENDRECV,
-
     video_frame_callback=video_frame_callback,
+
     rtc_configuration={
-    "iceServers": [
-        {"urls": ["stun:stun.l.google.com:19302"]}
-    ]
-},
+        "iceServers": [
+            {
+                "urls": [
+                    "stun:stun.l.google.com:19302"
+                ]
+            }
+        ]
+    },
 
     media_stream_constraints={
         "video": {
@@ -294,148 +210,100 @@ ctx = webrtc_streamer(
         "audio": False
     },
 
-    rtc_configuration={
-        "iceServers": [
-            {
-                "urls": ["stun:stun.l.google.com:19302"]
-            }
-        ]
-    },
-
     async_processing=True
 )
+
 
 # =====================================================
 # LIVE STATISTICS
 # =====================================================
 
-st.subheader("📊 Live Traffic Analytics")
+st.divider()
+
+st.subheader("📊 Live Traffic Statistics")
 
 
 @st.fragment(run_every=2)
-def show_live_statistics():
+def display_live_statistics():
 
     with stats_lock:
+        current_stats = live_stats.copy()
 
-        current = {
-            "counts": stats["counts"].copy(),
-            "total": stats["total"],
-            "unique": stats["unique"],
-            "traffic": stats["traffic"],
-            "frames": stats["frames"],
-            "error": stats["error"]
-        }
+    if current_stats["Last_update"] == 0:
+        st.info("Start the camera to view live vehicle statistics.")
+        return
 
-    if current["error"]:
+    if time.time() - current_stats["Last_update"] > 10:
+        st.warning("Waiting for new camera frames...")
 
-        st.error(
-            "Detection error: " + current["error"]
-        )
+    col1, col2, col3 = st.columns(3)
 
-    if not ctx.state.playing:
-
-        st.info(
-            "Start the camera to see live vehicle counts."
-        )
-
-    c1, c2, c3, c4 = st.columns(4)
-
-    c1.metric(
-        "Vehicles in Current Frame",
-        current["total"]
+    col1.metric(
+        "Total Vehicles",
+        current_stats["Total"]
     )
 
-    c2.metric(
-        "Unique Vehicles Tracked",
-        current["unique"]
+    col2.metric(
+        "Unique Tracked Vehicles",
+        current_stats["Unique"]
     )
 
-    c3.metric(
-        "Traffic Condition",
-        current["traffic"]
+    col3.metric(
+        "Traffic Level",
+        current_stats["Traffic"]
     )
 
-    c4.metric(
-        "Detection Frames",
-        current["frames"]
-    )
+    st.markdown("### 🚘 Vehicle Category Counts")
 
-    st.markdown("### 🚘 Vehicle Categories")
+    col1, col2, col3 = st.columns(3)
 
-    counts = current["counts"]
+    col1.metric("🚲 Bicycles", current_stats["Bicycle"])
+    col2.metric("🚗 Cars", current_stats["Car"])
+    col3.metric("🏍️ Motorcycles", current_stats["Motorcycle"])
 
-    a, b, c = st.columns(3)
+    col1, col2, col3 = st.columns(3)
 
-    a.metric("🚲 Bicycles", counts["Bicycle"])
-    b.metric("🚗 Cars", counts["Car"])
-    c.metric("🏍️ Motorcycles", counts["Motorcycle"])
+    col1.metric("🚌 Buses", current_stats["Bus"])
+    col2.metric("🚆 Trains", current_stats["Train"])
+    col3.metric("🚚 Trucks", current_stats["Truck"])
 
-    d, e, f = st.columns(3)
+    st.divider()
 
-    d.metric("🚌 Buses", counts["Bus"])
-    e.metric("🚆 Trains", counts["Train"])
-    f.metric("🚚 Trucks", counts["Truck"])
+    st.subheader("🚦 Adaptive Traffic Signal")
 
+    traffic = current_stats["Traffic"]
+    green_time = current_stats["Green"]
 
-show_live_statistics()
-
-
-# =====================================================
-# ADAPTIVE SIGNAL RECOMMENDATION
-# =====================================================
-
-st.subheader("🚦 Adaptive Signal Recommendation")
-
-
-@st.fragment(run_every=2)
-def show_signal():
-
-    with stats_lock:
-        total = stats["total"]
-        traffic = stats["traffic"]
-
-    if traffic == "LOW":
-        green_time = 15
+    if traffic == "HIGH":
+        st.error("HIGH TRAFFIC: Heavy vehicle movement detected.")
 
     elif traffic == "MEDIUM":
-        green_time = 30
-
-    elif traffic == "HIGH":
-        green_time = 45
+        st.warning("MEDIUM TRAFFIC: Moderate vehicle movement.")
 
     else:
-        green_time = 0
+        st.success("LOW TRAFFIC: Road traffic is relatively clear.")
 
-    a, b = st.columns(2)
-
-    a.metric(
-        "Current Traffic",
-        traffic
-    )
-
-    b.metric(
-        "Suggested Green Time",
+    st.metric(
+        "Recommended Green Signal Duration",
         f"{green_time} seconds"
     )
 
-    if traffic == "WAITING":
-        st.info("Start the camera to calculate signal timing.")
-    else:
-        st.success(
-            f"{traffic} traffic detected. "
-            f"Suggested green time: {green_time} seconds."
-        )
+    st.caption(
+        "This is a software-based recommendation, "
+        "not a connection to a physical traffic signal."
+    )
 
 
-show_signal()
+display_live_statistics()
 
 
 # =====================================================
 # FOOTER
 # =====================================================
 
+st.divider()
+
 st.caption(
-    "Real-time webcam demonstration. "
-    "Signal timing is a software recommendation, "
-    "not physical traffic signal control."
+    "AI Traffic Intelligence | YOLO11 + ByteTrack | "
+    "Real-Time Vehicle Detection"
 )
